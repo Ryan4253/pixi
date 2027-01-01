@@ -1577,6 +1577,48 @@ def test_shell_hook_autocompletion(pixi: Path, tmp_pixi_workspace: Path) -> None
 
 
 @pytest.mark.skipif(platform.system() == "Windows", reason="requires bash")
+def test_bash_extension_completion(pixi: Path, tmp_path: Path) -> None:
+    # Install the extension after generating the script, as with packaged completions.
+    script = verify_cli_command([pixi, "completion", "--shell", "bash"]).stdout
+    for name in ("demo-tool", "run", "r", "bad;name"):
+        extension = tmp_path / f"pixi-{name}"
+        extension.write_text("#!/bin/sh\nexit 1\n")
+        extension.chmod(0o755)
+
+    env = {"PATH": str(tmp_path), "PIXI_HOME": str(tmp_path)}
+    query = [pixi, "--list", "--machine-readable"]
+    assert verify_cli_command([*query, "--extensions"], env=env).stdout.split() == ["demo-tool"]
+    commands = verify_cli_command(query, env=env).stdout.split()
+    assert "demo-tool" in commands
+    assert commands.count("run") == 1
+
+    # Stand in for bash-completion, which is not installed on every runner.
+    harness = """
+_comp_command_offset() { COMPREPLY=("${COMP_WORDS[$1]}" "${COMP_WORDS[$1+1]}"); }
+probe() {
+    COMP_WORDS=(pixi "$@")
+    COMP_CWORD=$#
+    _pixi pixi "${COMP_WORDS[COMP_CWORD]}" "${COMP_WORDS[COMP_CWORD - 1]}"
+    echo "${COMPREPLY[@]}"
+}
+probe demo-t
+probe demo-tool --option
+probe run --froz
+probe r --froz
+"""
+    completion = tmp_path / "completion.bash"
+    completion.write_text(script + "\n" + harness)
+    env["PATH"] = os.pathsep.join([str(pixi.resolve().parent), str(tmp_path), os.environ["PATH"]])
+    result = verify_cli_command(["bash", str(completion)], cwd=tmp_path, env=env)
+    assert result.stdout.splitlines() == [
+        "demo-tool",
+        "pixi-demo-tool --option",
+        "--frozen",
+        "--frozen",
+    ]
+
+
+@pytest.mark.skipif(platform.system() == "Windows", reason="requires bash")
 def test_bash_run_task_completion(pixi: Path, tmp_pixi_workspace: Path) -> None:
     manifest = tmp_pixi_workspace.joinpath("pixi.toml")
     # An explicit multi-platform list (always including the current platform)

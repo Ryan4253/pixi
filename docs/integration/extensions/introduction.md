@@ -26,6 +26,14 @@ Pixi also searches in directories managed by `pixi global`, which allows for org
 
 When you run `pixi --list`, all discovered extensions are automatically listed alongside all built-in commands, making the commands easily discoverable.
 
+Use `pixi --list --extensions` to show just the extensions.
+Add `--machine-readable` to either form for space-separated names.
+This format includes extension names starting with an ASCII letter or digit and containing only ASCII letters, digits, periods, underscores and hyphens.
+
+Bash, Zsh and Fish discover extensions at completion time.
+If your shell has completions for `pixi-pack`, it can also use them after `pixi pack`.
+Bash requires the `bash-completion` package for delegation.
+
 ## Installing Extensions
 
 ### Using `pixi global` (Recommended)

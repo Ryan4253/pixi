@@ -105,10 +105,81 @@ pub fn execute(args: Args) -> miette::Result<()> {
         _ => script,
     };
 
+    let script = complete_extensions(&cli.root, args.shell, script);
+
     // Write the result to the standard output
     crate::shared::stdout::print(&script)?;
 
     Ok(())
+}
+
+/// Reuse completions registered for standalone pixi-<name> executables.
+fn complete_extensions(root: &Command, shell: Shell, script: String) -> String {
+    const QUERY: &str = "pixi --list --extensions --machine-readable 2>/dev/null";
+    // Avoid starting Pixi when completing a built-in command or its aliases.
+    let builtins: Vec<_> = crate::command_info::builtin_names(root).collect();
+    let pattern = builtins.join("|");
+    match shell {
+        Shell::Bash => script.replacen(
+            "_pixi() {",
+            &format!(r#"_pixi() {{
+    if (( COMP_CWORD > 1 )); then
+        case "${{COMP_WORDS[1]}}" in
+            {pattern}|-*) ;;
+            *)
+                local extension
+                for extension in $({QUERY}); do
+                    [[ $extension == "${{COMP_WORDS[1]}}" ]] || continue
+                    local COMP_WORDS=("${{COMP_WORDS[@]}}") COMP_LINE="$COMP_LINE" COMP_POINT="$COMP_POINT" COMP_CWORD="$COMP_CWORD"
+                    COMP_WORDS[1]="pixi-${{COMP_WORDS[1]}}"
+                    COMPREPLY=()
+                    if declare -F _comp_command_offset >/dev/null; then
+                        _comp_command_offset 1
+                    elif declare -F _command_offset >/dev/null; then
+                        _command_offset 1
+                    fi
+                    return
+                done
+                ;;
+        esac
+    fi
+"#), 1,
+        ).replacen("        pixi)\n            opts=\"", &format!("        pixi)\n            opts=\"$({QUERY}) "), 1),
+        Shell::Zsh => script.replacen(
+            "_pixi() {",
+            &format!(r#"_pixi() {{
+    if (( CURRENT > 2 )); then
+        case "$words[2]" in
+            {pattern}|-*) ;;
+            *)
+                local extension
+                for extension in $({QUERY}); do
+                    [[ $extension == "$words[2]" ]] || continue
+                    # Some completers read the original line instead of the parsed words.
+                    local -h BUFFER="${{BUFFER/pixi /pixi-}}"
+                    shift words
+                    words[1]="pixi-$words[1]"
+                    (( CURRENT-- ))
+                    _normal
+                    return
+                done
+                ;;
+        esac
+    fi
+"#), 1,
+        ).replacen("_pixi_commands() {", &format!("_pixi_commands() {{\n    compadd -- $({QUERY})"), 1),
+        Shell::Fish => format!(r#"{script}
+complete -c pixi -n __fish_pixi_needs_command -a '(string split -n " " ({QUERY}))'
+function __fish_pixi_using_extension
+    set -l cmd (commandline -opc)[2]
+    test -n "$cmd"; or return 1
+    contains -- "$cmd" {builtins}; and return 1
+    contains -- "$cmd" (string split -n " " ({QUERY}))
+end
+complete -c pixi -n __fish_pixi_using_extension -f -a '(string replace -rf "^pixi +" "pixi-" -- (commandline -cp) | read -l cmd; and complete -C "$cmd")'
+"#, builtins = builtins.join(" ")),
+        _ => script,
+    }
 }
 
 /// What every shell's rewrite is driven by: how `pixi` was invoked, its command

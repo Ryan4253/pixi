@@ -101,6 +101,14 @@ pub struct Args {
     /// List all installed commands (built-in and extensions)
     #[clap(long = "list", help_heading = consts::CLAP_GLOBAL_OPTIONS)]
     list: bool,
+
+    /// Show only external commands with --list
+    #[clap(long = "extensions", requires = "list", help_heading = consts::CLAP_GLOBAL_OPTIONS)]
+    extensions_only: bool,
+
+    /// Print space-delimited command names with --list
+    #[clap(long, requires = "list", help_heading = consts::CLAP_GLOBAL_OPTIONS)]
+    machine_readable: bool,
 }
 
 #[derive(Debug, Parser)]
@@ -286,7 +294,7 @@ pub async fn execute() -> miette::Result<ExitCode> {
     }
 
     if args.list {
-        print_installed_commands()?;
+        print_installed_commands(args.extensions_only, args.machine_readable)?;
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -513,11 +521,29 @@ pub fn get_styles() -> clap::builder::Styles {
 }
 
 /// Print all installed commands (built-in and external extensions)
-fn print_installed_commands() -> Result<(), shared::stdout::StdoutError> {
-    use std::collections::BTreeMap;
+fn print_installed_commands(
+    extensions_only: bool,
+    machine_readable: bool,
+) -> Result<(), shared::stdout::StdoutError> {
+    let root = Args::command();
+    let (builtins, extensions) = command_info::installed_commands(&root);
+    let builtins = builtins.into_iter().filter(|_| !extensions_only);
+
+    if machine_readable {
+        // Shells consume these names as completion candidates.
+        let names = builtins
+            .map(|command| command.get_name())
+            .chain(extensions.iter().map(String::as_str).filter(|name| {
+                name.starts_with(|c: char| c.is_ascii_alphanumeric())
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+            }))
+            .collect::<Vec<_>>();
+        return shared::stdout::println(names.join(" "));
+    }
 
     let use_colors = console::colors_enabled_stderr();
-
     // Header
     if use_colors {
         shared::stdout::println(
@@ -531,20 +557,22 @@ fn print_installed_commands() -> Result<(), shared::stdout::StdoutError> {
         shared::stdout::println("Installed Commands:")?;
     }
 
-    // Built-in commands
-    let mut builtins: BTreeMap<String, Option<String>> = BTreeMap::new();
-    for sc in Args::command().get_subcommands() {
-        builtins.insert(
-            sc.get_name().to_string(),
-            sc.get_about().map(|s| s.to_string()),
+    let commands = builtins
+        .map(|command| {
+            let about = command
+                .get_about()
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            (command.get_name(), about)
+        })
+        .chain(
+            extensions
+                .iter()
+                .map(|name| (name.as_str(), format!("(via pixi-{name})"))),
         );
-    }
 
-    for (name, about) in builtins {
-        let summary = about
-            .as_deref()
-            .and_then(|s| s.lines().next())
-            .unwrap_or("");
+    for (name, about) in commands {
+        let summary = about.lines().next().unwrap_or_default();
         if use_colors {
             shared::stdout::println(format_args!(
                 "    {} {}",
@@ -556,23 +584,6 @@ fn print_installed_commands() -> Result<(), shared::stdout::StdoutError> {
         }
     }
 
-    // External commands (pixi-*)
-    let mut external_names: Vec<String> =
-        command_info::find_external_commands().into_keys().collect();
-    external_names.sort();
-
-    for name in external_names {
-        let via = format!("(via pixi-{name})");
-        if use_colors {
-            shared::stdout::println(format_args!(
-                "    {} {}",
-                console::style(format!("{name:<20}")).bright().cyan(),
-                via
-            ))?;
-        } else {
-            shared::stdout::println(format_args!("    {name:<20} {via}"))?;
-        }
-    }
     Ok(())
 }
 

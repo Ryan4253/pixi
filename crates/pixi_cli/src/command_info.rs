@@ -2,35 +2,36 @@ use clap::CommandFactory;
 use is_executable::IsExecutable;
 use miette::{Context, IntoDiagnostic};
 use pixi_config::pixi_home;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use super::{Args, Command, get_styles, process_exit};
 
-/// Get all built-in command names including aliases (discovered dynamically from clap)
-fn get_builtin_commands_with_aliases() -> Vec<String> {
-    let mut commands = Vec::new();
+pub(crate) fn builtin_names(root: &clap::Command) -> impl Iterator<Item = &str> {
+    root.get_subcommands()
+        .flat_map(|command| std::iter::once(command.get_name()).chain(command.get_all_aliases()))
+}
 
-    for subcommand in Args::command().get_subcommands() {
-        // Add main command name
-        commands.push(subcommand.get_name().to_string());
+/// Installed commands in display order. Built-ins and their aliases take precedence.
+pub(crate) fn installed_commands(root: &clap::Command) -> (Vec<&clap::Command>, BTreeSet<String>) {
+    let mut builtins: Vec<_> = root.get_subcommands().collect();
+    builtins.sort_unstable_by_key(|command| command.get_name());
 
-        // Add all aliases
-        commands.extend(subcommand.get_all_aliases().map(|alias| alias.to_string()));
-    }
-
-    commands
+    let reserved: HashSet<_> = builtin_names(root).collect();
+    let mut extensions = find_external_commands();
+    extensions.retain(|name| name != "help" && !reserved.contains(name.as_str()));
+    (builtins, extensions)
 }
 
 /// All available commands (built-in + external)
 fn get_all_available_commands() -> Vec<String> {
     let mut all_commands = HashSet::new();
 
-    all_commands.extend(get_builtin_commands_with_aliases());
+    all_commands.extend(builtin_names(&Args::command()).map(str::to_owned));
 
-    all_commands.extend(find_external_commands().into_keys());
+    all_commands.extend(find_external_commands());
 
     all_commands.into_iter().collect()
 }
@@ -65,8 +66,8 @@ fn find_similar_commands(input: &str) -> Vec<String> {
 }
 
 /// Find all external commands available in PATH
-pub(crate) fn find_external_commands() -> HashMap<String, PathBuf> {
-    let mut commands = HashMap::new();
+fn find_external_commands() -> BTreeSet<String> {
+    let mut commands = BTreeSet::new();
 
     if let Some(dirs) = search_directories() {
         for dir in dirs {
@@ -91,7 +92,7 @@ pub(crate) fn find_external_commands() -> HashMap<String, PathBuf> {
 
                             let path = entry.path();
                             if path.is_executable() {
-                                commands.insert(cmd_name.to_string(), path);
+                                commands.insert(cmd_name.to_string());
                             }
                         }
                     }
